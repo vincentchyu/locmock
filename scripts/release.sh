@@ -13,6 +13,7 @@ REPO="${REPO:-vincentchyu/locmock}"
 TAP_REPO="${TAP_REPO:-vincentchyu/homebrew-tap}"
 
 BUILD_ONLY=false
+SKIP_BUILD=false
 SKIP_GITHUB_RELEASE=false
 SKIP_TAP=false
 
@@ -22,6 +23,7 @@ usage() {
 
 选项:
   --build-only           仅执行本地多架构构建与打包，不发布 GitHub Release 与 Tap
+  --skip-build           复用现有 dist/ 产物跳过编译打包，直接发布 Release 与同步 Tap
   --skip-github-release  跳过 Git Tag 推送与 GitHub Release 上传
   --skip-tap             跳过更新 Homebrew Tap 仓库
   -h, --help             显示帮助信息
@@ -39,6 +41,10 @@ while [ $# -gt 0 ]; do
       BUILD_ONLY=true
       SKIP_GITHUB_RELEASE=true
       SKIP_TAP=true
+      shift
+      ;;
+    --skip-build)
+      SKIP_BUILD=true
       shift
       ;;
     --skip-github-release)
@@ -100,72 +106,82 @@ echo "   - Tap : ${TAP_REPO}"
 echo "   - Go  : ${GO_BIN}"
 echo "=========================================="
 
-# ------------------------------------------------------------------------------
-# 阶段 1: Go 跨架构交叉编译并合成 Universal 二进制
-# ------------------------------------------------------------------------------
-echo "📦 [1/4] 交叉编译 darwin/arm64 与 darwin/amd64 并合成 Universal 二进制..."
-rm -rf "$DIST_DIR" "$BIN_STAGE_DIR"
-mkdir -p "$DIST_DIR" "$BUILD_DIR" "$BIN_STAGE_DIR"
-
-LDFLAGS="-s -w -X main.version=${SEMVER} -X github.com/vincentchyu/locmock/internal/api.Version=${SEMVER}"
-
-(
-  cd "$ROOT_DIR"
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$DIST_DIR/locmock-darwin-arm64" ./cmd/locmock
-  CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$DIST_DIR/locmock-darwin-amd64" ./cmd/locmock
-
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$BIN_STAGE_DIR/locmockd-darwin-arm64" ./cmd/locmockd
-  CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$BIN_STAGE_DIR/locmockd-darwin-amd64" ./cmd/locmockd
-)
-
-lipo -create -output "$BUILD_DIR/locmock" \
-  "$DIST_DIR/locmock-darwin-arm64" \
-  "$DIST_DIR/locmock-darwin-amd64"
-
-lipo -create -output "$BUILD_DIR/locmockd" \
-  "$BIN_STAGE_DIR/locmockd-darwin-arm64" \
-  "$BIN_STAGE_DIR/locmockd-darwin-amd64"
-
-chmod +x "$BUILD_DIR/locmock" "$BUILD_DIR/locmockd" \
-  "$DIST_DIR/locmock-darwin-arm64" "$DIST_DIR/locmock-darwin-amd64"
-
-# lipo 合成后的 Universal 二进制及交叉编译产物需补充 ad-hoc 签名，避免 Xcode 嵌套签名校验失败
-codesign --force --sign - "$BUILD_DIR/locmock"
-codesign --force --sign - "$BUILD_DIR/locmockd"
-codesign --force --sign - "$DIST_DIR/locmock-darwin-arm64"
-codesign --force --sign - "$DIST_DIR/locmock-darwin-amd64"
-
-verify_universal "$BUILD_DIR/locmock"
-verify_universal "$BUILD_DIR/locmockd"
-echo "✅ Universal Go 核心构建校验通过"
-
-# ------------------------------------------------------------------------------
-# 阶段 2: 打包 Universal macOS .app / .dmg / .zip 与校验和
-# ------------------------------------------------------------------------------
-echo "🍏 [2/4] 打包 macOS Release 应用与分发镜像..."
-VERSION="${TAG}" bash "$ROOT_DIR/macos/LocMockApp/scripts/package_macos.sh"
-
-APP_BUNDLE="$DIST_DIR/LocMock.app"
-if [ ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]; then
-  echo "❌ 缺失应用图标资源: $APP_BUNDLE/Contents/Resources/AppIcon.icns" >&2
-  exit 1
-fi
-verify_universal "$APP_BUNDLE/Contents/MacOS/LocMockApp"
-verify_universal "$APP_BUNDLE/Contents/Helpers/locmock"
-verify_universal "$APP_BUNDLE/Contents/Helpers/locmockd"
-
 DMG_FILE="LocMock-macOS-${TAG}.dmg"
 ZIP_FILE="LocMock-macOS-${TAG}.zip"
 ARM64_CLI="locmock-darwin-arm64"
 AMD64_CLI="locmock-darwin-amd64"
 
-(
-  cd "$DIST_DIR"
-  shasum -a 256 "$DMG_FILE" "$ZIP_FILE" "$ARM64_CLI" "$AMD64_CLI" > checksums.txt
-)
+if [ "$SKIP_BUILD" = false ]; then
+  # ------------------------------------------------------------------------------
+  # 阶段 1: Go 跨架构交叉编译并合成 Universal 二进制
+  # ------------------------------------------------------------------------------
+  echo "📦 [1/4] 交叉编译 darwin/arm64 与 darwin/amd64 并合成 Universal 二进制..."
+  rm -rf "$DIST_DIR" "$BIN_STAGE_DIR"
+  mkdir -p "$DIST_DIR" "$BUILD_DIR" "$BIN_STAGE_DIR"
 
-echo "✅ 分发产物校验和 (dist/checksums.txt):"
-cat "$DIST_DIR/checksums.txt"
+  LDFLAGS="-s -w -X main.version=${SEMVER} -X github.com/vincentchyu/locmock/internal/api.Version=${SEMVER}"
+
+  (
+    cd "$ROOT_DIR"
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$DIST_DIR/$ARM64_CLI" ./cmd/locmock
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$DIST_DIR/$AMD64_CLI" ./cmd/locmock
+
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$BIN_STAGE_DIR/locmockd-darwin-arm64" ./cmd/locmockd
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$GO_BIN" build -ldflags "$LDFLAGS" -o "$BIN_STAGE_DIR/locmockd-darwin-amd64" ./cmd/locmockd
+  )
+
+  lipo -create -output "$BUILD_DIR/locmock" \
+    "$DIST_DIR/$ARM64_CLI" \
+    "$DIST_DIR/$AMD64_CLI"
+
+  lipo -create -output "$BUILD_DIR/locmockd" \
+    "$BIN_STAGE_DIR/locmockd-darwin-arm64" \
+    "$BIN_STAGE_DIR/locmockd-darwin-amd64"
+
+  chmod +x "$BUILD_DIR/locmock" "$BUILD_DIR/locmockd" \
+    "$DIST_DIR/$ARM64_CLI" "$DIST_DIR/$AMD64_CLI"
+
+  # lipo 合成后的 Universal 二进制及交叉编译产物需补充 ad-hoc 签名，避免 Xcode 嵌套签名校验失败
+  codesign --force --sign - "$BUILD_DIR/locmock"
+  codesign --force --sign - "$BUILD_DIR/locmockd"
+  codesign --force --sign - "$DIST_DIR/$ARM64_CLI"
+  codesign --force --sign - "$DIST_DIR/$AMD64_CLI"
+
+  verify_universal "$BUILD_DIR/locmock"
+  verify_universal "$BUILD_DIR/locmockd"
+  echo "✅ Universal Go 核心构建校验通过"
+
+  # ------------------------------------------------------------------------------
+  # 阶段 2: 打包 Universal macOS .app / .dmg / .zip 与校验和
+  # ------------------------------------------------------------------------------
+  echo "🍏 [2/4] 打包 macOS Release 应用与分发镜像..."
+  VERSION="${TAG}" bash "$ROOT_DIR/macos/LocMockApp/scripts/package_macos.sh"
+
+  APP_BUNDLE="$DIST_DIR/LocMock.app"
+  if [ ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]; then
+    echo "❌ 缺失应用图标资源: $APP_BUNDLE/Contents/Resources/AppIcon.icns" >&2
+    exit 1
+  fi
+  verify_universal "$APP_BUNDLE/Contents/MacOS/LocMockApp"
+  verify_universal "$APP_BUNDLE/Contents/Helpers/locmock"
+  verify_universal "$APP_BUNDLE/Contents/Helpers/locmockd"
+
+  (
+    cd "$DIST_DIR"
+    shasum -a 256 "$DMG_FILE" "$ZIP_FILE" "$ARM64_CLI" "$AMD64_CLI" > checksums.txt
+  )
+
+  echo "✅ 分发产物校验和 (dist/checksums.txt):"
+  cat "$DIST_DIR/checksums.txt"
+else
+  echo "⏭️  [1/4 & 2/4] 已跳过编译打包，复用现有 dist/ 产物"
+  for f in "$DMG_FILE" "$ZIP_FILE" "$ARM64_CLI" "$AMD64_CLI" "checksums.txt"; do
+    if [ ! -f "$DIST_DIR/$f" ]; then
+      echo "❌ 缺少复用产物: $DIST_DIR/$f" >&2
+      exit 1
+    fi
+  done
+fi
 
 if [ "$BUILD_ONLY" = true ]; then
   echo "=========================================="
@@ -226,11 +242,14 @@ EOF
   )
 
   if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-    gh release upload "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --clobber
     gh release edit "${TAG}" --repo "${REPO}" --title "LocMock ${TAG}" --notes-file "$NOTES_FILE"
   else
-    gh release create "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --title "LocMock ${TAG}" --notes-file "$NOTES_FILE"
+    gh release create "${TAG}" --repo "${REPO}" --title "LocMock ${TAG}" --notes-file "$NOTES_FILE"
   fi
+  for asset in "${ASSETS[@]}"; do
+    echo "  ⬆️  上传资产: $(basename "$asset")"
+    gh release upload "${TAG}" "$asset" --repo "${REPO}" --clobber
+  done
   echo "✅ GitHub Release 发布成功: https://github.com/${REPO}/releases/tag/${TAG}"
 else
   echo "⏭️  [3/4] 已跳过 GitHub Release"
