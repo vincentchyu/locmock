@@ -129,6 +129,12 @@ lipo -create -output "$BUILD_DIR/locmockd" \
 chmod +x "$BUILD_DIR/locmock" "$BUILD_DIR/locmockd" \
   "$DIST_DIR/locmock-darwin-arm64" "$DIST_DIR/locmock-darwin-amd64"
 
+# lipo 合成后的 Universal 二进制及交叉编译产物需补充 ad-hoc 签名，避免 Xcode 嵌套签名校验失败
+codesign --force --sign - "$BUILD_DIR/locmock"
+codesign --force --sign - "$BUILD_DIR/locmockd"
+codesign --force --sign - "$DIST_DIR/locmock-darwin-arm64"
+codesign --force --sign - "$DIST_DIR/locmock-darwin-amd64"
+
 verify_universal "$BUILD_DIR/locmock"
 verify_universal "$BUILD_DIR/locmockd"
 echo "✅ Universal Go 核心构建校验通过"
