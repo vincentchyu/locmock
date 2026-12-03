@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help build build-go run-mock devices tunnel macos dmg install-macos client-install test test-go test-macos ui-snapshots clean
+.PHONY: help build build-go run-mock devices tunnel macos dmg install-macos client-install release release-local test test-go test-macos ui-snapshots clean
 
 # 自动探测 Go 编译器（优先 PATH，其次 asdf 活跃版本）
 GO_BIN := $(shell command -v go 2>/dev/null)
@@ -32,6 +32,8 @@ help:
 	@echo "  make dmg             完整打包 macOS DMG + ZIP + SHA-256 校验文件 (dist/)"
 	@echo "  make install-macos   编译 Release 版并覆盖安装至 /Applications/LocMock.app 且启动"
 	@echo "  make client-install  install-macos 的别名"
+	@echo "  make release-local   本地打包 Universal (arm64 + x86_64) 全量产物至 dist/"
+	@echo "  make release         全自动打包、发布 GitHub Release 并同步 Homebrew Tap (可用 VERSION=vX.Y.Z)"
 	@echo ""
 	@echo "🧪 自动化测试、UI 快照自检与清理:"
 	@echo "  make test            运行 Go 全量静态检查与竞态单元测试"
@@ -75,6 +77,15 @@ install-macos: build-go
 	@bash ./$(MACOS_DIR)/scripts/verify_ui.sh install
 
 client-install: install-macos
+
+# ==============================================================================
+# Release 自动化发布与 Homebrew Tap 同步
+# ==============================================================================
+release-local:
+	@VERSION="$(or $(VERSION),v0.1.0)" bash ./scripts/release.sh --build-only
+
+release:
+	@VERSION="$(or $(VERSION),v0.1.0)" bash ./scripts/release.sh
 
 # ==============================================================================
 # 测试、UI 自检与清理

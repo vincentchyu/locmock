@@ -17,9 +17,10 @@ import (
 	"github.com/vincentchyu/locmock/internal/service"
 )
 
+// Version 定义服务版本号（可通过编译期 -ldflags 注入覆盖）。
+var Version = "0.1.0"
+
 const (
-	// Version 定义服务版本号。
-	Version                  = "0.1.0"
 	defaultHeartbeatInterval = 15 * time.Second
 	maxRequestBodyBytes      = 1 << 20 // 1 MiB
 )

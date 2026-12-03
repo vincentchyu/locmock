@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 	"github.com/vincentchyu/locmock/internal/model"
 	"github.com/vincentchyu/locmock/internal/service"
 )
+
+// version 定义 CLI 版本号（可通过编译期 -ldflags 注入覆盖）。
+var version = "0.1.0"
 
 func main() {
 	var (
@@ -35,6 +39,12 @@ func main() {
 
 	subCmd := args[0]
 	subArgs := args[1:]
+
+	if subCmd == "version" {
+		ver := strings.TrimPrefix(version, "v")
+		fmt.Printf("locmock v%s\n", ver)
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -276,5 +286,6 @@ func printUsage() {
   prepare [--udid <udid>]                   执行设备准备（DDI / 隧道）
   set --lat <lat> --lng <lng> [options]     设置设备模拟定位
   reset [--udid <udid>]                     还原设备真实定位
-  tunnel [options]                          启动 iOS 17.0–17.3 管理员内核隧道代理（需 sudo）`)
+  tunnel [options]                          启动 iOS 17.0–17.3 管理员内核隧道代理（需 sudo）
+  version                                   打印当前版本号`)
 }

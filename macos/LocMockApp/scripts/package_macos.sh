@@ -2,6 +2,7 @@
 set -euo pipefail
 
 VERSION="${VERSION:-v0.1.0}"
+SEMVER="${VERSION#v}"
 APP_NAME="LocMock"
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT_DIR="$(cd "$PROJECT_DIR/../.." && pwd)"
@@ -33,6 +34,7 @@ xcodebuild \
   -configuration Release \
   -destination 'generic/platform=macOS' \
   -derivedDataPath "$BUILD_DIR" \
+  MARKETING_VERSION="$SEMVER" \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=NO \
   build -quiet

@@ -76,7 +76,22 @@ CLI 工具 (cmd/locmock) ──────────────────�
 
 ### 环境要求与快速开始
 
-#### 环境要求
+#### Homebrew 安装（推荐）
+
+```bash
+# 安装 macOS 桌面客户端（自动附带内置 locmock CLI）
+brew install --cask vincentchyu/tap/locmock
+
+# 或仅安装命令行工具 CLI
+brew install vincentchyu/tap/locmock
+```
+
+> **首次打开提示**：应用使用本地自签名（Ad-hoc），如首次启动被 macOS 安全机制拦截，可在终端运行一次放行命令：
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/LocMock.app
+> ```
+
+#### 环境要求（源码编译）
 - **系统**：macOS 14.0 (Sonoma) 或更高版本
 - **工具链**（源码编译需安装）：
   - Go `1.24+`（当前模块声明为 `go 1.27.1`，Module Path：`github.com/vincentchyu/locmock`）
@@ -221,7 +236,22 @@ CLI (cmd/locmock) ────────────────────�
 
 ### Requirements & Quick Start
 
-#### Requirements
+#### Install via Homebrew (Recommended)
+
+```bash
+# Install the macOS desktop app (includes bundled locmock CLI)
+brew install --cask vincentchyu/tap/locmock
+
+# Or install the standalone CLI only
+brew install vincentchyu/tap/locmock
+```
+
+> **First Launch Note (Gatekeeper)**: Since the app is ad-hoc signed, if macOS blocks opening it the first time, run:
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/LocMock.app
+> ```
+
+#### Requirements (Build from Source)
 - **OS**: macOS 14.0 (Sonoma) or later
 - **Build Toolchain**:
   - Go `1.24+` (module `github.com/vincentchyu/locmock` targets `go 1.27.1`)
