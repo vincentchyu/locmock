@@ -1,0 +1,81 @@
+name: LocMockApp
+options:
+  bundleIdPrefix: com.vincentchyu.locmock
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: YES
+    ENABLE_HARDENED_RUNTIME: NO
+
+schemes:
+  LocMockApp:
+    build:
+      targets:
+        LocMockApp: all
+        LocMockAppTests: [test]
+    test:
+      targets:
+        - LocMockAppTests
+
+targets:
+  LocMockApp:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Sources
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vincentchyu.locmock.LocMockApp
+        PRODUCT_NAME: LocMockApp
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "LocMock 虚拟定位"
+        INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.developer-tools"
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 Vincent. All rights reserved."
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COMBINE_HIDPI_IMAGES: YES
+        ENABLE_APP_SANDBOX: NO
+    postBuildScripts:
+      - name: Bundle Sidecar Binary If Available
+        basedOnDependencyAnalysis: false
+        script: |
+          HELPERS_DIR="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "${HELPERS_DIR}"
+          for BIN_NAME in locmockd locmock; do
+            CANDIDATE_BUILD="${SRCROOT}/../../build/${BIN_NAME}"
+            CANDIDATE_RES="${SRCROOT}/Resources/${BIN_NAME}"
+            if [ -f "${CANDIDATE_BUILD}" ]; then
+              cp -f "${CANDIDATE_BUILD}" "${HELPERS_DIR}/${BIN_NAME}"
+              chmod +x "${HELPERS_DIR}/${BIN_NAME}"
+            elif [ -f "${CANDIDATE_RES}" ]; then
+              cp -f "${CANDIDATE_RES}" "${HELPERS_DIR}/${BIN_NAME}"
+              chmod +x "${HELPERS_DIR}/${BIN_NAME}"
+            fi
+          done
+
+  LocMockAppTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: LocMockApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vincentchyu.locmock.LocMockAppTests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/LocMockApp.app/Contents/MacOS/LocMockApp"
+        BUNDLE_LOADER: "$(TEST_HOST)"

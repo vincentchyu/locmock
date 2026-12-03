@@ -1,0 +1,36 @@
+# 二进制构建产物与临时文件
+/build/
+/bin/
+/dist/
+/.logs/
+*.exe
+*.test
+*.out
+*.prof
+
+# 数据与缓存目录
+/data/
+ddi-cache/
+
+# macOS 与 Xcode 产物
+.DS_Store
+.DerivedData
+/.derivedData/
+macos/LocMockApp/.derivedData/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+macos/LocMockApp/Resources/locmockd
+macos/LocMockApp/Helpers/locmockd
+macos/LocMockApp/Resources/locmock
+macos/LocMockApp/Helpers/locmock
+
+# IDE 配置
+.idea/
+.vscode/
+*.swp
+
+# 本地 AI 工具隐藏目录
+/.agents/
+/.cursor/
+/.gemini/
