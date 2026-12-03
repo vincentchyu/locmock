@@ -279,7 +279,7 @@ cask "locmock" do
   desc "Jailbreak-free iOS USB location simulation app for macOS"
   homepage "https://github.com/${REPO}"
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "LocMock.app"
   binary "#{appdir}/LocMock.app/Contents/Helpers/locmock"
