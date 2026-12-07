@@ -56,4 +56,53 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.activeDevice?.simulating, false)
         XCTAssertNotNil(store.lastErrorMessage)
     }
+
+    func testPrivilegedTunnelStatusParsingAndDeviceMatching() throws {
+        let healthWithUDIDs = Data("""
+        {"status":"ok","pid":123,"pausedRemoted":true,"activeTunnelCount":1,"activeUdids":["UDID-173"],"lastError":""}
+        """.utf8)
+        let parsed = PrivilegedTunnelManager.parseStatus(healthData: healthWithUDIDs)
+        XCTAssertTrue(parsed.isAgentRunning)
+        XCTAssertEqual(parsed.activeUDIDs, ["UDID-173"])
+        XCTAssertNil(parsed.lastError)
+        XCTAssertTrue(parsed.isDeviceConnected(udid: "UDID-173"))
+        XCTAssertFalse(parsed.isDeviceConnected(udid: "OTHER-UDID"))
+
+        // 兼容旧版 /health 无 activeUdids 时回退 /tunnels
+        let legacyHealth = Data("""
+        {"status":"ok","pid":123,"pausedRemoted":true}
+        """.utf8)
+        let fallbackTunnels = Data("""
+        [{"address":"fd00::1","rsdPort":61000,"udid":"UDID-LEGACY"}]
+        """.utf8)
+        let fallbackParsed = PrivilegedTunnelManager.parseStatus(
+            healthData: legacyHealth,
+            fallbackTunnelsData: fallbackTunnels
+        )
+        XCTAssertTrue(fallbackParsed.isAgentRunning)
+        XCTAssertTrue(fallbackParsed.isDeviceConnected(udid: "UDID-LEGACY"))
+
+        let pendingHealth = Data("""
+        {"status":"ok","pid":123,"pausedRemoted":true,"activeTunnelCount":0,"activeUdids":[],"lastError":"stream 0 canceled"}
+        """.utf8)
+        let pendingParsed = PrivilegedTunnelManager.parseStatus(healthData: pendingHealth)
+        XCTAssertTrue(pendingParsed.isAgentRunning)
+        XCTAssertFalse(pendingParsed.isDeviceConnected(udid: "UDID-173"))
+        XCTAssertEqual(pendingParsed.lastError, "stream 0 canceled")
+    }
+
+    func testAppStoreRetryAndStopLegacy17TunnelInPreviewMock() async {
+        let store = makePreviewStore(fixture: .ios173NeedsTunnel)
+        XCTAssertFalse(store.isPrivilegedTunnelRunning)
+        XCTAssertFalse(store.isPrivilegedTunnelDeviceConnected)
+
+        await store.retryLegacy17Tunnel()
+        XCTAssertTrue(store.isPrivilegedTunnelRunning)
+        XCTAssertTrue(store.isPrivilegedTunnelDeviceConnected)
+        XCTAssertEqual(store.activeDevice?.ready, true)
+
+        await store.stopLegacy17Tunnel()
+        XCTAssertFalse(store.isPrivilegedTunnelRunning)
+        XCTAssertFalse(store.isPrivilegedTunnelDeviceConnected)
+    }
 }

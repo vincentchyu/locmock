@@ -8,15 +8,16 @@ PROJECT_PATH="$APP_DIR/LocMockApp.xcodeproj"
 SNAPSHOT_MAC_DIR="$REPO_ROOT/.derivedData/ui_snapshots/macos"
 DIST_APP="$REPO_ROOT/dist/LocMock.app"
 DEST_APP="/Applications/LocMock.app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 usage() {
     cat <<'EOF'
 LocMock macOS 客户端自动化验证与安装脚本
 
 用法:
-  verify_ui.sh snapshots   生成 macOS SwiftUI 离屏多态快照至 .derivedData/ui_snapshots/macos/
-  verify_ui.sh test        运行完整 LocMockAppTests（模型、Sidecar 与快照测试）
-  verify_ui.sh install     编译 Release 版 LocMock.app，覆盖安装至 /Applications 并启动
+  verify_ui.sh snapshots                   生成 macOS SwiftUI 离屏多态快照至 .derivedData/ui_snapshots/macos/
+  verify_ui.sh test                        运行完整 LocMockAppTests（模型、Sidecar 与快照测试）
+  verify_ui.sh install [--refresh-icon]    编译 Release 版 LocMock.app，覆盖安装至 /Applications 并启动
 EOF
 }
 
@@ -64,6 +65,21 @@ cmd_test() {
 }
 
 cmd_install() {
+    local refresh_icon=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --refresh-icon)
+                refresh_icon=true
+                shift
+                ;;
+            *)
+                echo "❌ 未知参数: $1" >&2
+                usage >&2
+                exit 1
+                ;;
+        esac
+    done
+
     echo "=========================================="
     echo "🚀 开始构建并覆盖安装 LocMock macOS 客户端..."
     echo "=========================================="
@@ -81,6 +97,27 @@ cmd_install() {
     echo "==> 正在替换安装到 $DEST_APP ..."
     rm -rf "$DEST_APP"
     cp -R "$DIST_APP" "$DEST_APP"
+
+    for STALE_APP in \
+        "$REPO_ROOT/.derivedData/macOS_test/Build/Products/Debug/LocMockApp.app" \
+        "$APP_DIR/.derivedData/Build/Products/Debug/LocMockApp.app" \
+        "$HOME/.Trash/LocMock.app"; do
+        if [[ -d "$STALE_APP" ]]; then
+            "$LSREGISTER" -u "$STALE_APP" 2>/dev/null || true
+            if [[ "$STALE_APP" == *".derivedData"* ]]; then
+                touch "$STALE_APP" 2>/dev/null || true
+            fi
+        fi
+    done
+
+    touch "$DEST_APP"
+    "$LSREGISTER" -f "$DEST_APP"
+
+    if [[ "$refresh_icon" == true ]]; then
+        echo "==> 正在重启 Dock 与 WindowManager 刷新图标缓存..."
+        killall Dock WindowManager 2>/dev/null || true
+        sleep 1
+    fi
 
     echo "==> 正在启动 $DEST_APP ..."
     open -a "$DEST_APP"

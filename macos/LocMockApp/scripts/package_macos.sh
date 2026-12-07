@@ -3,6 +3,7 @@ set -euo pipefail
 
 VERSION="${VERSION:-v0.1.0}"
 SEMVER="${VERSION#v}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 APP_NAME="LocMock"
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT_DIR="$(cd "$PROJECT_DIR/../.." && pwd)"
@@ -35,6 +36,7 @@ xcodebuild \
   -destination 'generic/platform=macOS' \
   -derivedDataPath "$BUILD_DIR" \
   MARKETING_VERSION="$SEMVER" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=NO \
   build -quiet
@@ -63,6 +65,21 @@ for BIN_NAME in locmockd locmock; do
     exit 1
   fi
 done
+
+ICNS_PATH="$TARGET_APP/Contents/Resources/AppIcon.icns"
+if [ ! -f "$ICNS_PATH" ]; then
+  echo "❌ 缺失应用图标资源: $ICNS_PATH" >&2
+  exit 1
+fi
+ICNS_SIZE="$(wc -c < "$ICNS_PATH" | tr -d ' ')"
+if [ "$ICNS_SIZE" -le 204800 ]; then
+  echo "❌ AppIcon.icns 体积异常过小 (${ICNS_SIZE} bytes): $ICNS_PATH" >&2
+  exit 1
+fi
+
+codesign --force --deep --sign - "$TARGET_APP"
+codesign --verify --deep --strict "$TARGET_APP"
+touch "$TARGET_APP"
 
 if [ "${1:-}" = "--app-only" ]; then
   echo "=========================================="

@@ -11,7 +11,7 @@ struct DeviceHealthSection: View {
             if let device = store.activeDevice {
                 deviceSummaryCard(device)
                 if store.isPrivilegedTunnelRunning {
-                    privilegedTunnelBanner
+                    privilegedTunnelBanner(device)
                 }
                 simulationStatusCapsule(device)
                 healthChecklistCard(device)
@@ -293,34 +293,53 @@ struct DeviceHealthSection: View {
         }
     }
 
-    private var privilegedTunnelBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "shield.checkered")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.green)
+    private func privilegedTunnelBanner(_ device: DeviceInfo) -> some View {
+        let isConnected = store.isPrivilegedTunnelDeviceConnected || device.ready
+        let accentColor: Color = isConnected ? .green : .orange
+        let iconName = isConnected ? "shield.checkered" : "antenna.radiowaves.left.and.right"
+        let title = isConnected
+            ? "管理员内核隧道已就绪 (iOS 17.0–17.3)"
+            : "内核隧道握手建连中 (iOS 17.0–17.3)"
 
-            Text("管理员内核隧道运行中 (iOS 17.0–17.3)")
+        return HStack(spacing: 6) {
+            Image(systemName: iconName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accentColor)
+
+            Text(title)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
 
             Spacer(minLength: 4)
+
+            if !isConnected {
+                Button("重试") {
+                    Task { await store.retryLegacy17Tunnel() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(store.isPreparingDevice || store.isStartingPrivilegedTunnel)
+                .accessibilityIdentifier(UIAccessibilityID.retryTunnelButton)
+            }
 
             Button("停止") {
                 Task { await store.stopLegacy17Tunnel() }
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
+            .accessibilityIdentifier(UIAccessibilityID.stopTunnelButton)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.green.opacity(0.10))
+                .fill(accentColor.opacity(0.10))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.green.opacity(0.28), lineWidth: 1)
+                .strokeBorder(accentColor.opacity(0.28), lineWidth: 1)
         )
     }
 

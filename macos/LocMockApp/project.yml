@@ -38,6 +38,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.vincentchyu.locmock.LocMockApp
         PRODUCT_NAME: LocMockApp
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "LocMock 虚拟定位"
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.developer-tools"
@@ -47,6 +49,20 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         ENABLE_APP_SANDBOX: NO
     postBuildScripts:
+      - name: Build Complete AppIcon.icns
+        basedOnDependencyAnalysis: false
+        script: |
+          ICONSET_SRC="${SRCROOT}/Resources/Assets.xcassets/AppIcon.appiconset"
+          DEST_ICNS="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/AppIcon.icns"
+          if [ -d "${ICONSET_SRC}" ]; then
+            TMP_DIR="$(mktemp -d)"
+            trap 'rm -rf "${TMP_DIR}"' EXIT
+            TMP_ICONSET="${TMP_DIR}/AppIcon.iconset"
+            mkdir -p "${TMP_ICONSET}"
+            cp -f "${ICONSET_SRC}"/icon_*.png "${TMP_ICONSET}/"
+            mkdir -p "$(dirname "${DEST_ICNS}")"
+            /usr/bin/iconutil -c icns -o "${DEST_ICNS}" "${TMP_ICONSET}"
+          fi
       - name: Bundle Sidecar Binary If Available
         basedOnDependencyAnalysis: false
         script: |

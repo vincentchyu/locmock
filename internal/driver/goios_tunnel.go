@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -15,14 +17,20 @@ import (
 
 const (
 	// dvtServiceNameRsd 是 iOS 17+ 通过 RSD 暴露的 Instruments / DVT 服务名。
-	dvtServiceNameRsd = "com.apple.instruments.dtservicehub"
-	userspaceTUNHost  = "127.0.0.1"
-	maxTunnelRetries  = 3
+	dvtServiceNameRsd              = "com.apple.instruments.dtservicehub"
+	userspaceTUNHost               = "127.0.0.1"
+	maxTunnelRetries               = 3
+	defaultExternalRetryInterval   = 500 * time.Millisecond
+	defaultMaxExternalWaitAttempts = 30
 )
 
 var (
 	// ErrIOS170To173UnsupportedUserspaceTunnel 表示设备处于 iOS 17.0–17.3，系统不支持免 sudo 用户态隧道。
 	ErrIOS170To173UnsupportedUserspaceTunnel = errors.New("iOS 17.0-17.3 does not support userspace tunnel without sudo")
+	// ErrExternalTunnelPending 表示外部内核隧道代理已在运行，但目标设备的 QUIC 隧道尚未完成握手。
+	ErrExternalTunnelPending = errors.New("external tunnel agent is running, but device tunnel is not ready yet")
+	// ErrExternalTunnelRSDUnavailable 表示外部隧道已连通，但设备 RSD/DVT 握手或定位服务不可用。
+	ErrExternalTunnelRSDUnavailable = errors.New("external tunnel is connected, but RSD/DVT handshake failed")
 	// ErrTunnelNotEstablished 表示设备尚未建立 iOS 17+ 通信隧道。
 	ErrTunnelNotEstablished = errors.New("iOS 17+ tunnel is not established")
 
@@ -47,12 +55,44 @@ type managedTunnel struct {
 type goIOSTunnelManager struct {
 	mu      sync.Mutex
 	tunnels map[string]*managedTunnel
+
+	isAgentRunning          func() bool
+	tunnelInfoForDevice     func(udid, host string, port int) (tunnel.Tunnel, error)
+	triggerAgentRetry       func(ctx context.Context, host string, port int, udid string)
+	attachRSD               func(base ios.DeviceEntry, tun tunnel.Tunnel) (ios.DeviceEntry, error)
+	retryInterval           time.Duration
+	maxExternalWaitAttempts int
 }
 
 func newGoIOSTunnelManager() *goIOSTunnelManager {
 	return &goIOSTunnelManager{
-		tunnels: make(map[string]*managedTunnel),
+		tunnels:                 make(map[string]*managedTunnel),
+		isAgentRunning:          tunnel.IsAgentRunning,
+		tunnelInfoForDevice:     tunnel.TunnelInfoForDevice,
+		triggerAgentRetry:       defaultTriggerAgentRetry,
+		attachRSD:               attachRSDProvider,
+		retryInterval:           defaultExternalRetryInterval,
+		maxExternalWaitAttempts: defaultMaxExternalWaitAttempts,
 	}
+}
+
+func defaultTriggerAgentRetry(ctx context.Context, host string, port int, udid string) {
+	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
+	endpoint := fmt.Sprintf("http://%s/retry", net.JoinHostPort(host, fmt.Sprintf("%d", port)))
+	if udid != "" {
+		endpoint += "?udid=" + url.QueryEscape(udid)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
 }
 
 // requiresTunnel 判断指定版本是否需要 iOS 17+ 通信隧道。
@@ -76,7 +116,7 @@ func (m *goIOSTunnelManager) CheckTunnelReady(ctx context.Context, device ios.De
 	m.mu.Unlock()
 
 	if existing != nil {
-		if refreshed, err := attachRSDProvider(existing.device, existing.tunnel); err == nil {
+		if refreshed, err := m.attachRSD(existing.device, existing.tunnel); err == nil {
 			m.mu.Lock()
 			if cur := m.tunnels[udid]; cur == existing {
 				cur.device = refreshed
@@ -87,22 +127,27 @@ func (m *goIOSTunnelManager) CheckTunnelReady(ctx context.Context, device ios.De
 		m.Invalidate(udid)
 	}
 
-	// 检查本机是否已有外部 go-ios tunnel agent（例如用户通过 sudo 启动的 17.0-17.3 隧道）。
-	if info, err := tunnel.TunnelInfoForDevice(udid, ios.HttpApiHost(), ios.HttpApiPort()); err == nil {
-		if enhanced, rsdErr := attachRSDProvider(device, info); rsdErr == nil {
-			m.mu.Lock()
-			m.tunnels[udid] = &managedTunnel{
-				tunnel:    info,
-				device:    enhanced,
-				external:  true,
-				createdAt: time.Now(),
-			}
-			m.mu.Unlock()
-			return nil
+	// 检查本机是否已有外部 go-ios tunnel agent（例如用户通过授权开启或 sudo 启动的 17.0-17.3 隧道）。
+	if info, err := m.tunnelInfoForDevice(udid, ios.HttpApiHost(), ios.HttpApiPort()); err == nil {
+		enhanced, rsdErr := m.attachRSD(device, info)
+		if rsdErr != nil {
+			return fmt.Errorf("%w: %w", ErrExternalTunnelRSDUnavailable, rsdErr)
 		}
+		m.mu.Lock()
+		m.tunnels[udid] = &managedTunnel{
+			tunnel:    info,
+			device:    enhanced,
+			external:  true,
+			createdAt: time.Now(),
+		}
+		m.mu.Unlock()
+		return nil
 	}
 
 	if !supportsUserspaceTunnel(version) {
+		if m.isAgentRunning() {
+			return ErrExternalTunnelPending
+		}
 		return ErrIOS170To173UnsupportedUserspaceTunnel
 	}
 	return ErrTunnelNotEstablished
@@ -119,7 +164,7 @@ func (m *goIOSTunnelManager) GetOrEnsureTunnel(ctx context.Context, device ios.D
 	m.mu.Unlock()
 
 	if existing != nil {
-		if refreshed, err := attachRSDProvider(existing.device, existing.tunnel); err == nil {
+		if refreshed, err := m.attachRSD(existing.device, existing.tunnel); err == nil {
 			m.mu.Lock()
 			if cur := m.tunnels[udid]; cur == existing {
 				cur.device = refreshed
@@ -131,12 +176,13 @@ func (m *goIOSTunnelManager) GetOrEnsureTunnel(ctx context.Context, device ios.D
 	}
 
 	// 优先尝试复用外部已在运行的隧道（兼容 iOS 17.0-17.3 管理员内核隧道代理）。
-	if enhanced, ok := m.tryAttachExternalTunnel(ctx, device, !supportsUserspaceTunnel(version)); ok {
+	enhanced, extErr := m.tryAttachExternalTunnel(ctx, device, !supportsUserspaceTunnel(version))
+	if extErr == nil {
 		return enhanced, nil
 	}
 
 	if !supportsUserspaceTunnel(version) {
-		return ios.DeviceEntry{}, ErrIOS170To173UnsupportedUserspaceTunnel
+		return ios.DeviceEntry{}, extErr
 	}
 
 	var lastErr error
@@ -159,7 +205,7 @@ func (m *goIOSTunnelManager) GetOrEnsureTunnel(ctx context.Context, device ios.D
 		tun.UserspaceTUN = true
 		tun.UserspaceTUNPort = port
 
-		enhanced, err := attachRSDProvider(device, tun)
+		enhanced, err := m.attachRSD(device, tun)
 		if err != nil {
 			_ = tun.Close()
 			lastErr = err
@@ -216,19 +262,31 @@ func (m *goIOSTunnelManager) CloseAll() error {
 	return errors.Join(errs...)
 }
 
-func (m *goIOSTunnelManager) tryAttachExternalTunnel(ctx context.Context, device ios.DeviceEntry, waitIfAgentStarting bool) (ios.DeviceEntry, bool) {
+func (m *goIOSTunnelManager) tryAttachExternalTunnel(ctx context.Context, device ios.DeviceEntry, waitIfAgentRunning bool) (ios.DeviceEntry, error) {
 	udid := device.Properties.SerialNumber
+	host := ios.HttpApiHost()
+	port := ios.HttpApiPort()
+
 	attempts := 1
-	if waitIfAgentStarting && tunnel.IsAgentRunning() {
-		attempts = 12
+	agentRunning := m.isAgentRunning()
+	if waitIfAgentRunning && agentRunning {
+		attempts = max(m.maxExternalWaitAttempts, 1)
+	}
+	interval := m.retryInterval
+	if interval <= 0 {
+		interval = defaultExternalRetryInterval
 	}
 
+	var lastRSDErr error
+	retryTriggered := false
+
 	for i := range attempts {
-		if ctx.Err() != nil {
-			return ios.DeviceEntry{}, false
+		if err := ctx.Err(); err != nil {
+			return ios.DeviceEntry{}, err
 		}
-		if info, err := tunnel.TunnelInfoForDevice(udid, ios.HttpApiHost(), ios.HttpApiPort()); err == nil {
-			if enhanced, rsdErr := attachRSDProvider(device, info); rsdErr == nil {
+		if info, err := m.tunnelInfoForDevice(udid, host, port); err == nil {
+			enhanced, rsdErr := m.attachRSD(device, info)
+			if rsdErr == nil {
 				m.mu.Lock()
 				m.tunnels[udid] = &managedTunnel{
 					tunnel:    info,
@@ -237,21 +295,39 @@ func (m *goIOSTunnelManager) tryAttachExternalTunnel(ctx context.Context, device
 					createdAt: time.Now(),
 				}
 				m.mu.Unlock()
-				return enhanced, true
+				return enhanced, nil
 			}
+			lastRSDErr = rsdErr
+		} else if waitIfAgentRunning && agentRunning && !retryTriggered && m.triggerAgentRetry != nil {
+			// 外部代理已运行但尚未建立设备隧道，立即通知其重置退避并重新发起握手。
+			retryTriggered = true
+			m.triggerAgentRetry(ctx, host, port, udid)
 		}
-		if i+1 >= attempts || !tunnel.IsAgentRunning() {
+
+		if i+1 >= attempts {
 			break
 		}
-		timer := time.NewTimer(500 * time.Millisecond)
+		agentRunning = m.isAgentRunning()
+		if !agentRunning {
+			break
+		}
+
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ios.DeviceEntry{}, false
+			return ios.DeviceEntry{}, ctx.Err()
 		case <-timer.C:
 		}
 	}
-	return ios.DeviceEntry{}, false
+
+	if lastRSDErr != nil {
+		return ios.DeviceEntry{}, fmt.Errorf("%w: %w", ErrExternalTunnelRSDUnavailable, lastRSDErr)
+	}
+	if m.isAgentRunning() {
+		return ios.DeviceEntry{}, ErrExternalTunnelPending
+	}
+	return ios.DeviceEntry{}, ErrIOS170To173UnsupportedUserspaceTunnel
 }
 
 // attachRSDProvider 通过隧道连接 Remote Service Discovery 完成握手，并校验定位服务可用性。

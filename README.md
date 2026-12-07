@@ -86,9 +86,9 @@ brew install --cask vincentchyu/tap/locmock
 brew install vincentchyu/tap/locmock
 ```
 
-> **首次打开提示**：应用使用本地自签名（Ad-hoc），如首次启动被 macOS 安全机制拦截，可在终端运行一次放行命令：
+> **首次打开提示**：应用使用本地自签名（Ad-hoc）。如首次启动被 macOS 安全机制拦截（或在 macOS Sequoia「隐私与安全性」中一直滞留「仍要打开」），请在终端清除隔离属性后重开「系统设置」：
 > ```bash
-> xattr -dr com.apple.quarantine /Applications/LocMock.app
+> xattr -dr com.apple.quarantine /Applications/LocMock.app "$(brew --prefix)/Caskroom/locmock"
 > ```
 
 #### 环境要求（源码编译）
@@ -246,9 +246,9 @@ brew install --cask vincentchyu/tap/locmock
 brew install vincentchyu/tap/locmock
 ```
 
-> **First Launch Note (Gatekeeper)**: Since the app is ad-hoc signed, if macOS blocks opening it the first time, run:
+> **First Launch Note (Gatekeeper)**: Since the app is ad-hoc signed, if macOS blocks opening it (or "Open Anyway" stays stuck in System Settings on macOS Sequoia), clear the quarantine attributes and reopen System Settings:
 > ```bash
-> xattr -dr com.apple.quarantine /Applications/LocMock.app
+> xattr -dr com.apple.quarantine /Applications/LocMock.app "$(brew --prefix)/Caskroom/locmock"
 > ```
 
 #### Requirements (Build from Source)

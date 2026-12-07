@@ -12,6 +12,8 @@ enum UIAccessibilityID {
     static func healthStepRow(_ key: String) -> String { "sidebar.healthStep.\(key)" }
     static let prepareDeviceButton = "sidebar.prepareDeviceButton"
     static let authorizeTunnelButton = "sidebar.authorizeTunnelButton"
+    static let retryTunnelButton = "sidebar.retryTunnelButton"
+    static let stopTunnelButton = "sidebar.stopTunnelButton"
     static let simulationCapsule = "sidebar.simulationCapsule"
     static let savedTabPicker = "sidebar.savedTabPicker"
     static let saveCurrentPointButton = "sidebar.saveCurrentPointButton"

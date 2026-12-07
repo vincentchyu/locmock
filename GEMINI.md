@@ -57,7 +57,7 @@ CLI (cmd/locmock) ────────────────────�
 - **USB 通道识别前提**：macOS 必须先通过支持**数据传输**的 USB 线直连手机并点「信任此电脑」，确保 `/var/run/usbmuxd` 返回 `ConnectionType=USB` 设备。若 `xcrun devicectl` 显示 `transportType: localNetwork` 而 `usbmuxd` 为空，多为仅充电线或未完成 USB 数据握手。
 - **多版本协议路由**：
   - `iOS ≤ 16`：静态 DDI + `simlocation` 服务。
-  - `iOS 17.0–17.3`：不支持免 sudo 用户态隧道。项目已内置 `locmock tunnel`（`internal/driver/tunnel_agent.go`，开启内核 `utun` 隧道并自动挂起/退出恢复 `remoted`）及 macOS App 一键管理员密码授权按钮（`PrivilegedTunnelManager`），授权后全自动复用 `127.0.0.1:60105` 隧道通道。
+  - `iOS 17.0–17.3`：不支持免 sudo 用户态隧道。项目已内置 `locmock tunnel`（`internal/driver/tunnel_agent.go`，开启内核 `utun` 隧道并自动通过 `pkill -x remoted` 精确挂起/退出恢复 `remoted`，避免误伤 `mediaremoted`）及 macOS App 一键管理员密码授权按钮（`PrivilegedTunnelManager`），授权后全自动复用 `127.0.0.1:60105` 隧道通道。若挂起 `remoted` 后首次 QUIC 握手被手机取消，代理会自动短窗口重建 `TunnelManager` 清零 `go-ios` 长退避，且支持 `POST /retry` 主动重试。
   - `iOS 17.4+ / 18+`：通过 `tunnel.ConnectUserSpaceTunnelLockdown` 建立免 `sudo` 用户态隧道（需手动补全 `tun.UserspaceTUN = true` 与 `UserspaceTUNPort`），走 `com.apple.instruments.dtservicehub` -> `LocationSimulation`。
 - **DTX 握手与保活**：建立 `dtservicehub` 会话后必须先发送 `_notifyOfPublishedCapabilities:`；`LocationController` 默认每 3s 附加 `±1m` 微抖动重推坐标，防止微信等混合定位 App 在静态单点下不触发回调。
 - **微信等 App Wi-Fi 干扰**：实测 iOS 18.7.8 上 Apple 地图直接跟随 DVT 模拟坐标，但微信在室内可能被周围 Wi-Fi BSSID 融合定位拉回；关闭手机 Wi-Fi 仅用蜂窝网络重开微信即可稳定显示模拟位置。

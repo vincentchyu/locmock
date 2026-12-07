@@ -20,6 +20,36 @@ enum PrivilegedTunnelError: LocalizedError, Sendable {
     }
 }
 
+struct PrivilegedTunnelStatus: Sendable, Equatable {
+    let isAgentRunning: Bool
+    let activeUDIDs: [String]
+    let lastError: String?
+
+    static let stopped = PrivilegedTunnelStatus(
+        isAgentRunning: false,
+        activeUDIDs: [],
+        lastError: nil
+    )
+
+    func isDeviceConnected(udid: String?) -> Bool {
+        let trimmed = udid?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            return activeUDIDs.contains(trimmed)
+        }
+        return !activeUDIDs.isEmpty
+    }
+}
+
+private struct TunnelAgentHealthPayload: Decodable {
+    let status: String?
+    let activeUdids: [String]?
+    let lastError: String?
+}
+
+private struct TunnelAgentEntryPayload: Decodable {
+    let udid: String?
+}
+
 /// 管理面向 iOS 17.0–17.3 设备的管理员内核级隧道代理（通过系统授权弹窗拉起 `locmock tunnel`）
 @MainActor
 final class PrivilegedTunnelManager {
@@ -94,6 +124,71 @@ final class PrivilegedTunnelManager {
         return (nil, searchedPaths)
     }
 
+    static func parseStatus(healthData: Data, fallbackTunnelsData: Data? = nil) -> PrivilegedTunnelStatus {
+        let health = try? JSONDecoder().decode(TunnelAgentHealthPayload.self, from: healthData)
+        let trimmedErr = health?.lastError?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedErr = (trimmedErr?.isEmpty == false) ? trimmedErr : nil
+
+        if let udids = health?.activeUdids {
+            return PrivilegedTunnelStatus(
+                isAgentRunning: true,
+                activeUDIDs: udids.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
+                lastError: normalizedErr
+            )
+        }
+
+        if let fallbackTunnelsData,
+           let entries = try? JSONDecoder().decode([TunnelAgentEntryPayload].self, from: fallbackTunnelsData) {
+            let udids = entries.compactMap { entry -> String? in
+                let trimmed = entry.udid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            return PrivilegedTunnelStatus(
+                isAgentRunning: true,
+                activeUDIDs: udids,
+                lastError: normalizedErr
+            )
+        }
+
+        return PrivilegedTunnelStatus(
+            isAgentRunning: true,
+            activeUDIDs: [],
+            lastError: normalizedErr
+        )
+    }
+
+    func fetchStatus(for udid: String? = nil) async -> PrivilegedTunnelStatus {
+        guard let healthURL = URL(string: "http://127.0.0.1:\(agentPort)/health") else {
+            return .stopped
+        }
+        var healthReq = URLRequest(url: healthURL)
+        healthReq.httpMethod = "GET"
+
+        let healthData: Data
+        do {
+            let (data, resp) = try await session.data(for: healthReq)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                return .stopped
+            }
+            healthData = data
+        } catch {
+            return .stopped
+        }
+
+        let health = try? JSONDecoder().decode(TunnelAgentHealthPayload.self, from: healthData)
+        var fallbackData: Data?
+        if health?.activeUdids == nil,
+           let tunnelsURL = URL(string: "http://127.0.0.1:\(agentPort)/tunnels") {
+            var tunnelsReq = URLRequest(url: tunnelsURL)
+            tunnelsReq.httpMethod = "GET"
+            if let (data, resp) = try? await session.data(for: tunnelsReq),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                fallbackData = data
+            }
+        }
+        return Self.parseStatus(healthData: healthData, fallbackTunnelsData: fallbackData)
+    }
+
     func isAgentRunning() async -> Bool {
         await queryEndpointOK("/health")
     }
@@ -102,63 +197,85 @@ final class PrivilegedTunnelManager {
         await queryEndpointOK("/ready")
     }
 
+    func triggerRetry(udid: String? = nil) async {
+        var components = URLComponents(string: "http://127.0.0.1:\(agentPort)/retry")
+        if let trimmed = udid?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            components?.queryItems = [URLQueryItem(name: "udid", value: trimmed)]
+        }
+        guard let url = components?.url else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        _ = try? await session.data(for: req)
+    }
+
     func startPrivilegedTunnel(udid: String?) async throws {
-        if await isAgentRunning() {
+        let initialStatus = await fetchStatus(for: udid)
+        if initialStatus.isDeviceConnected(udid: udid) {
             return
         }
-
-        let resolved = Self.resolveLocMockBinaryURL()
-        guard let binaryURL = resolved.url else {
-            throw PrivilegedTunnelError.binaryNotFound(searchedPaths: resolved.searched)
-        }
-
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        let pairDir = appSupport
-            .appendingPathComponent("LocMock", isDirectory: true)
-            .appendingPathComponent("tunnel-pairs", isDirectory: true)
-        try? FileManager.default.createDirectory(
-            at: pairDir.appendingPathComponent("peers", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-
-        var args: [String] = [
-            binaryURL.path,
-            "tunnel",
-            "--port", "\(agentPort)",
-            "--pair-dir", pairDir.path,
-            "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)",
-            "--pause-remoted"
-        ]
-        if let udid = udid?.trimmingCharacters(in: .whitespacesAndNewlines), !udid.isEmpty {
-            args.append(contentsOf: ["--udid", udid])
-        }
-
-        let escapedCommand = args.map(Self.shellSingleQuote).joined(separator: " ")
-        let backgroundCmd = "\(escapedCommand) >/tmp/locmock-tunnel.log 2>&1 </dev/null &"
-        let appleScriptSource = "do shell script \"\(Self.appleScriptEscape(backgroundCmd))\" with administrator privileges"
-
-        let result = try await runOSAScript(source: appleScriptSource)
-        if result.terminationStatus != 0 {
-            let lower = result.stderr.lowercased()
-            if lower.contains("user canceled") || lower.contains("-128") || result.stderr.contains("用户已取消") {
-                throw PrivilegedTunnelError.userCanceled
+        if initialStatus.isAgentRunning {
+            await triggerRetry(udid: udid)
+        } else {
+            let resolved = Self.resolveLocMockBinaryURL()
+            guard let binaryURL = resolved.url else {
+                throw PrivilegedTunnelError.binaryNotFound(searchedPaths: resolved.searched)
             }
-            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw PrivilegedTunnelError.launchFailed(detail.isEmpty ? "osascript 退出码 \(result.terminationStatus)" : detail)
+
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+            let pairDir = appSupport
+                .appendingPathComponent("LocMock", isDirectory: true)
+                .appendingPathComponent("tunnel-pairs", isDirectory: true)
+            try? FileManager.default.createDirectory(
+                at: pairDir.appendingPathComponent("peers", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+
+            var args: [String] = [
+                binaryURL.path,
+                "tunnel",
+                "--port", "\(agentPort)",
+                "--pair-dir", pairDir.path,
+                "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)",
+                "--pause-remoted"
+            ]
+            if let udid = udid?.trimmingCharacters(in: .whitespacesAndNewlines), !udid.isEmpty {
+                args.append(contentsOf: ["--udid", udid])
+            }
+
+            let escapedCommand = args.map(Self.shellSingleQuote).joined(separator: " ")
+            let backgroundCmd = "\(escapedCommand) >/tmp/locmock-tunnel.log 2>&1 </dev/null &"
+            let appleScriptSource = "do shell script \"\(Self.appleScriptEscape(backgroundCmd))\" with administrator privileges"
+
+            let result = try await runOSAScript(source: appleScriptSource)
+            if result.terminationStatus != 0 {
+                let lower = result.stderr.lowercased()
+                if lower.contains("user canceled") || lower.contains("-128") || result.stderr.contains("用户已取消") {
+                    throw PrivilegedTunnelError.userCanceled
+                }
+                let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw PrivilegedTunnelError.launchFailed(detail.isEmpty ? "osascript 退出码 \(result.terminationStatus)" : detail)
+            }
+
+            launchedByApp = true
         }
 
-        launchedByApp = true
-
-        // 轮询等待守护进程监听并完成首轮隧道扫描（最多约 15 秒）
-        for _ in 0..<38 {
-            if await isAgentReady() {
+        // 轮询等待设备完成 QUIC 隧道握手（最多约 20 秒），中途若长期未连上则触发主动重试
+        var triggeredMidwayRetry = false
+        for attempt in 0..<40 {
+            let status = await fetchStatus(for: udid)
+            if status.isDeviceConnected(udid: udid) {
                 return
             }
-            try? await Task.sleep(for: .milliseconds(400))
+            if attempt == 12 && status.isAgentRunning && !triggeredMidwayRetry {
+                triggeredMidwayRetry = true
+                await triggerRetry(udid: udid)
+            }
+            try? await Task.sleep(for: .milliseconds(500))
         }
 
-        if await isAgentRunning() {
+        let finalStatus = await fetchStatus(for: udid)
+        if finalStatus.isAgentRunning {
             return
         }
         throw PrivilegedTunnelError.timedOut

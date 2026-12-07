@@ -47,6 +47,8 @@ final class AppStore {
     var isPreparingDevice: Bool = false
     var isUpdatingLocation: Bool = false
     var isPrivilegedTunnelRunning: Bool = false
+    var isPrivilegedTunnelDeviceConnected: Bool = false
+    var privilegedTunnelLastError: String?
     var isStartingPrivilegedTunnel: Bool = false
     var isSidecarMock: Bool = false
     var sidecarStatusText: String = "未连接"
@@ -86,7 +88,6 @@ final class AppStore {
         isBootstrapped = true
 
         if launchConfig.mode == .uiPreviewMock || launchConfig.isRunningTests {
-            applyPreviewFixture(launchConfig.fixtureKind)
             return
         }
 
@@ -134,7 +135,7 @@ final class AppStore {
                 moveCamera(to: loc.displayCoord, spanDelta: 0.03)
             }
 
-            isPrivilegedTunnelRunning = await tunnelManager.isAgentRunning()
+            await refreshPrivilegedTunnelStatus()
             startEventStream(client: client)
         } catch {
             sidecarStatusText = "核心启动失败"
@@ -235,7 +236,7 @@ final class AppStore {
             if selectedDeviceUDID == nil || !latest.contains(where: { $0.udid == selectedDeviceUDID }) {
                 selectedDeviceUDID = latest.first?.udid
             }
-            isPrivilegedTunnelRunning = await tunnelManager.isAgentRunning()
+            await refreshPrivilegedTunnelStatus()
             showToast("已刷新设备列表（\(latest.count) 台）")
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -272,6 +273,7 @@ final class AppStore {
         do {
             let updated = try await client.prepareDevice(udid: device.udid)
             upsertDevice(updated)
+            await refreshPrivilegedTunnelStatus()
             if updated.ready {
                 showToast("设备体检与通道准备完成")
             } else {
@@ -282,14 +284,21 @@ final class AppStore {
             if !latestDevices.isEmpty {
                 devices = latestDevices
             }
-            let agentRunning = await tunnelManager.isAgentRunning()
-            isPrivilegedTunnelRunning = agentRunning
-            if device.requiresPrivilegedTunnel && !agentRunning {
+            await refreshPrivilegedTunnelStatus()
+            if device.requiresPrivilegedTunnel && !isPrivilegedTunnelRunning {
                 showToast("iOS \(device.iosVersion) 需先点击「授权开启 iOS 17.0–17.3 隧道」")
             } else {
                 lastErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    func refreshPrivilegedTunnelStatus() async {
+        guard launchConfig.mode != .uiPreviewMock else { return }
+        let status = await tunnelManager.fetchStatus(for: activeDevice?.udid)
+        isPrivilegedTunnelRunning = status.isAgentRunning
+        isPrivilegedTunnelDeviceConnected = status.isDeviceConnected(udid: activeDevice?.udid)
+        privilegedTunnelLastError = status.lastError
     }
 
     func authorizeAndStartLegacy17Tunnel() async {
@@ -300,30 +309,54 @@ final class AppStore {
 
         if launchConfig.mode == .uiPreviewMock {
             isPrivilegedTunnelRunning = true
+            isPrivilegedTunnelDeviceConnected = true
+            privilegedTunnelLastError = nil
             await prepareSelectedDevice()
             return
         }
 
         do {
             try await tunnelManager.startPrivilegedTunnel(udid: activeDevice?.udid)
-            isPrivilegedTunnelRunning = true
-            showToast("内核隧道已授权启动，正在完成设备准备…")
+            await refreshPrivilegedTunnelStatus()
+            if isPrivilegedTunnelDeviceConnected {
+                showToast("内核隧道已授权启动，正在完成设备准备…")
+            } else {
+                showToast("内核隧道代理已启动，正在等待设备完成握手…")
+            }
             await prepareSelectedDevice()
         } catch PrivilegedTunnelError.userCanceled {
             showToast("已取消系统管理员授权")
         } catch {
+            await refreshPrivilegedTunnelStatus()
             lastErrorMessage = error.localizedDescription
         }
+    }
+
+    func retryLegacy17Tunnel() async {
+        if launchConfig.mode == .uiPreviewMock {
+            isPrivilegedTunnelRunning = true
+            isPrivilegedTunnelDeviceConnected = true
+            privilegedTunnelLastError = nil
+            await prepareSelectedDevice()
+            return
+        }
+        await tunnelManager.triggerRetry(udid: activeDevice?.udid)
+        showToast("正在重新握手建立内核隧道…")
+        await prepareSelectedDevice()
     }
 
     func stopLegacy17Tunnel() async {
         if launchConfig.mode == .uiPreviewMock {
             isPrivilegedTunnelRunning = false
+            isPrivilegedTunnelDeviceConnected = false
+            privilegedTunnelLastError = nil
             showToast("已关闭管理员内核隧道")
             return
         }
         await tunnelManager.stopPrivilegedTunnel()
         isPrivilegedTunnelRunning = false
+        isPrivilegedTunnelDeviceConnected = false
+        privilegedTunnelLastError = nil
         await refreshDevices()
         showToast("已停止内核隧道并恢复系统服务")
     }
@@ -723,6 +756,8 @@ final class AppStore {
 
         case .ios173NeedsTunnel:
             isPrivilegedTunnelRunning = false
+            isPrivilegedTunnelDeviceConnected = false
+            privilegedTunnelLastError = nil
             devices = [MockFixtures.ios173DeviceNeedsTunnel, MockFixtures.simulatingDevice]
             selectedDeviceUDID = MockFixtures.ios173DeviceNeedsTunnel.udid
             favorites = MockFixtures.sampleFavorites

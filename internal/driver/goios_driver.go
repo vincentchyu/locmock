@@ -474,13 +474,21 @@ func (d *GoIOSDriver) evaluateHealthWithEntry(
 		return steps, &vals, nil
 	}
 
-	emit(4, model.StepStatusRunning, 60, "正在建立免 sudo 用户态安全通信隧道...", "")
+	if supportsUserspaceTunnel(ver) {
+		emit(4, model.StepStatusRunning, 60, "正在建立免 sudo 用户态安全通信隧道...", "")
+	} else {
+		emit(4, model.StepStatusRunning, 60, "正在连接管理员内核隧道与 DVT 定位服务...", "")
+	}
 	if _, err := d.backend.GetOrEnsureTunnel(ctx, entry, ver); err != nil {
 		msg, hint := TranslateError(err)
 		emit(4, model.StepStatusFailed, 0, msg, hint)
 		return steps, &vals, fmt.Errorf("%s: %w", msg, err)
 	}
-	emit(4, model.StepStatusPassed, 100, "免 sudo 用户态安全隧道与 DVT 定位服务已就绪", "")
+	if supportsUserspaceTunnel(ver) {
+		emit(4, model.StepStatusPassed, 100, "免 sudo 用户态安全隧道与 DVT 定位服务已就绪", "")
+	} else {
+		emit(4, model.StepStatusPassed, 100, "管理员内核隧道与 DVT 定位服务已就绪", "")
+	}
 	return steps, &vals, nil
 }
 
@@ -515,6 +523,14 @@ func TranslateError(err error) (message string, actionHint string) {
 		return "", ""
 	}
 
+	if errors.Is(err, ErrExternalTunnelPending) {
+		return "管理员内核隧道正在与设备握手建连",
+			"管理员内核隧道代理已运行，但设备 QUIC 隧道尚未完成握手（挂起 remoted 后偶发被手机拒绝）。请保持 iPhone 解锁亮屏，等待几秒后点击「一键准备设备」或点上方「重试」；若持续未就绪可先点「停止」再重新授权开启"
+	}
+	if errors.Is(err, ErrExternalTunnelRSDUnavailable) {
+		return "已建立内核隧道，但连接设备 DVT 定位服务失败",
+			"内核隧道已连通，但设备 RSD/DVT 握手未通过。请确认 iPhone 已解锁且开发者磁盘镜像 (DDI) 已挂载，然后重试「一键准备设备」"
+	}
 	if errors.Is(err, ErrIOS170To173UnsupportedUserspaceTunnel) {
 		return "当前设备为 iOS 17.0–17.3，需要开启管理员内核隧道",
 			"iOS 17.0–17.3 需开启管理员内核隧道。请点击「授权开启 iOS 17.0–17.3 隧道」按钮输入系统密码（推荐），或在终端执行 `sudo ./build/locmock tunnel` 后重试（iOS 17.4+ 可免 sudo 直连）"

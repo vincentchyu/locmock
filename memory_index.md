@@ -1,5 +1,14 @@
 # 记忆索引
 
+## 2026-12-07
+
+- **日期**: 2026-12-07
+    - **聚合摘要**: 修复 iOS 17.0–17.3 管理员内核隧道握手退避卡死、前后端状态误报及 `remoted` 精确挂起问题：
+        1. **精确进程匹配与短退避重建**：`tunnel_agent.go` 使用 `pkill -x remoted` 避免误伤 `mediaremoted`，新增 `managedTunnelAgent`、`/health` 活跃设备字段与 `POST /retry` 主动重建清零 `go-ios` 30s/60s 退避表；
+        2. **错误分级透传**：`goios_tunnel.go` 与 `goios_driver.go` 区分 `ErrExternalTunnelPending`（握手建连中）与 `ErrExternalTunnelRSDUnavailable`（RSD/DVT 不可用），杜绝误报未开启管理员隧道；
+        3. **客户端双态横幅与一键重试**：`PrivilegedTunnelManager` / `AppStore` / `DeviceHealthSection` 区分「握手建连中（带重试）」与「已就绪」，并完成 Go/Swift 全量测试、UI 快照审图及 `/Applications/LocMock.app` 覆盖安装。
+    - **特性清单**: [feature_manifest.md](./memory/2026-12-07/feature_manifest.md)
+
 ## 2026-12-02
 
 - **日期**: 2026-12-02

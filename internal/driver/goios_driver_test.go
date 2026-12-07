@@ -9,6 +9,7 @@ import (
 
 	"github.com/Masterminds/semver"
 	"github.com/danielpaulus/go-ios/ios"
+	"github.com/danielpaulus/go-ios/ios/tunnel"
 	"github.com/vincentchyu/locmock/internal/model"
 )
 
@@ -686,6 +687,18 @@ func TestTranslateError(t *testing.T) {
 			wantHintPart: "17.4",
 		},
 		{
+			name:         "外部内核隧道握手建连中",
+			err:          ErrExternalTunnelPending,
+			wantMsgPart:  "握手建连",
+			wantHintPart: "重试",
+		},
+		{
+			name:         "外部隧道已通但 RSD/DVT 不可用",
+			err:          ErrExternalTunnelRSDUnavailable,
+			wantMsgPart:  "DVT 定位服务失败",
+			wantHintPart: "开发者磁盘镜像",
+		},
+		{
 			name:         "锁屏延迟配对",
 			err:          ios.ErrDeviceLockedPairingDeferred,
 			wantMsgPart:  "锁屏",
@@ -732,6 +745,10 @@ func TestTranslateError(t *testing.T) {
 
 func TestTunnelManagerVersionChecks(t *testing.T) {
 	mgr := newGoIOSTunnelManager()
+	mgr.isAgentRunning = func() bool { return false }
+	mgr.tunnelInfoForDevice = func(_, _ string, _ int) (tunnel.Tunnel, error) {
+		return tunnel.Tunnel{}, tunnel.ErrTunnelNotFound
+	}
 	dev := ios.DeviceEntry{Properties: ios.DeviceProperties{SerialNumber: "UDID-TEST"}}
 
 	if err := mgr.CheckTunnelReady(context.Background(), dev, semver.MustParse("16.5.0")); err != nil {

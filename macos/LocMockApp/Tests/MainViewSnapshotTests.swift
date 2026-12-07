@@ -74,4 +74,39 @@ final class MainViewSnapshotTests: XCTestCase {
             MacSnapshotRenderer.assertValidPNG(at: url)
         }
     }
+
+    func testRenderPrivilegedTunnelBannerStates() throws {
+        let pendingConfig = LaunchConfiguration(
+            mode: .uiPreviewMock,
+            fixtureKind: .ios173NeedsTunnel,
+            preferredColorScheme: .light,
+            dynamicTypeSize: nil,
+            isRunningTests: true
+        )
+        let pendingStore = AppStore(launchConfig: pendingConfig)
+        pendingStore.isPrivilegedTunnelRunning = true
+        pendingStore.isPrivilegedTunnelDeviceConnected = false
+
+        let pendingURL = try MacSnapshotRenderer.render(
+            ContentView(store: pendingStore),
+            named: "locmock_ios173_tunnel_connecting_compact.png",
+            size: CGSize(width: 960, height: 620),
+            appearance: .light,
+            settleInterval: 1.35
+        )
+        MacSnapshotRenderer.assertValidPNG(at: pendingURL)
+
+        let readyStore = AppStore(launchConfig: pendingConfig)
+        readyStore.isPrivilegedTunnelRunning = true
+        readyStore.isPrivilegedTunnelDeviceConnected = true
+
+        let readyURL = try MacSnapshotRenderer.render(
+            ContentView(store: readyStore),
+            named: "locmock_ios173_tunnel_connected_light.png",
+            size: CGSize(width: 1220, height: 780),
+            appearance: .light,
+            settleInterval: 1.35
+        )
+        MacSnapshotRenderer.assertValidPNG(at: readyURL)
+    }
 }
